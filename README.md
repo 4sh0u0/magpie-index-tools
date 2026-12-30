@@ -15,6 +15,25 @@
 
 “仅聊天和翻译”是指中间件会去掉请求里的工具，避免 400，也避免乱执行命令。
 
+### 各模型的特点
+
+以下整理自[官方中文 README](https://github.com/bilibili/Index-Translate/blob/main/README_zh.md)（2026-12-30 查阅），是官方的说法，不是本项目的实测。这些都是翻译模型，不是通用编程模型；Index-Translate 家族基于 Qwen3.5 构建。
+
+| 模型 | 官方定位 | 适合做什么 |
+| --- | --- | --- |
+| `Index-Translate-35B-A3B` | 旗舰翻译模型（开源权重标为 preview），150 种语言，支持图片翻译 | 重视质量的通用翻译、小语种翻译 |
+| `Index-Translate-9B` | 均衡版，150 种语言，支持图片翻译 | 要严格遵守术语、格式等要求的翻译；小语种指令遵循得分在官方对比的模型中最高 |
+| `Index-Translate-2B` | 端侧轻量版，150 种语言，支持图片翻译 | 短句和网页翻译；Hugging Face 用它翻译官方页面 |
+| `Index-Nailong-9B` | 即 Index-NativeLong，超长文档翻译。v1.1 合并了 Index-Translate-9B 的常规翻译和指令遵循能力 | 中↔英、中↔日的整篇长文，人名术语前后一致；输入加输出最多 262,144 token |
+| `Index-Nailong-2B` | Index-NativeLong 的轻量版 | 中↔英、中↔日长文档 |
+| `Index-Homura-9B` | 按目标音节数翻译，用于配音。官方评测中 81.92% 的输出与目标音节数偏差不超过 10% | 配音台词、需要控制长度的字幕 |
+| `Index-Homura-2B` | Index-Homura 的轻量版 | 同上 |
+| `Index-Echo-S2TT-2B`、`Index-Echo-S2TT-9B` | 语音转字幕，输入是音频；官方脚本支持中文→英、日、西 | 给中文音视频做外语字幕，需用官方的语音推理脚本 |
+
+- 官方没有说明公网接口上的 `Index-Nailong-9B` 是不是 v1.1。
+- 图片翻译没有经过本中间件测试。
+- 本中间件会限制单次回复长度（`Index-Nailong-9B` 默认最多 32,768 token），翻译整本书这类长文时可以调大 `maxOutput`，但不会超过上下文的八分之一。
+
 ## 解决什么问题
 
 `https://index-translate.bilibili.com/v1` 收到带 `tools` 的请求会直接返回 400，所以 omp 这类 agent 用不了。但只要 `tool_choice` 是 `"none"`，接口就会接受 `tools`，模型也看得到工具说明，并用文字写出调用。
