@@ -1,0 +1,200 @@
+// 让 Bilibili Index 模型支持工具调用的 magpie 网关中间件。
+//
+// 上游接口只要收到 tools 且 tool_choice 不是 "none" 就返回 400，但设成 "none"
+// 时仍会把工具说明写进提示词，模型会用文字写出调用：
+//   <tool_call><function=名称><parameter=参数>值</parameter></function></tool_call>
+// 所以请求时改 tool_choice，回复时再把这段文字还原成标准的 tool_calls。
+//
+// 只处理 Chat Completions 协议，其他协议原样放行。
+
+const DEFAULT_MODELS = ["Index-Nailong-9B"]
+const DEFAULT_MAX_OUTPUT = 32768
+const OPENERS = ["<tool_call>", "<function="]
+
+export function onProvider(body, ctx) {
+  // 换供应商重试时会再次调用，先清掉上一次的状态
+  ctx.state.indexTools = null
+  if (ctx.protocol !== "chat" || !wanted(ctx)) return
+  const fixed = fitUpstream(body, ctx)
+  return offerTools(body, ctx) || fixed ? body : undefined
+}
+
+// 上游还有两条限制，不满足同样只回一个笼统的 400：
+// 输入加 max_tokens 不能超过上下文长度；system 消息只能有一条，且在最前面
+function fitUpstream(body, ctx) {
+  let changed = false
+  const limit = Number(ctx.options?.maxOutput) || DEFAULT_MAX_OUTPUT
+  for (const k of ["max_tokens", "max_completion_tokens"]) {
+    if (body[k] > limit) {
+      body[k] = limit
+      changed = true
+    }
+  }
+  const isSystem = (m) => m?.role === "system" || m?.role === "developer"
+  const msgs = Array.isArray(body.messages) ? body.messages : []
+  if (msgs.some((m, i) => i > 0 && isSystem(m))) {
+    const content = msgs.filter(isSystem).map((m) => textOf(m.content)).filter(Boolean).join("\n\n")
+    body.messages = [{ role: "system", content }, ...msgs.filter((m) => !isSystem(m))]
+    changed = true
+  }
+  return changed
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content
+  return Array.isArray(content) ? content.map((p) => p?.text ?? "").join("\n") : ""
+}
+
+function offerTools(body, ctx) {
+  if (!Array.isArray(body.tools) || !body.tools.length || body.tool_choice === "none") return
+
+  const tools = {}
+  for (const t of body.tools) {
+    if (t?.type === "function" && t.function?.name) tools[t.function.name] = t.function.parameters ?? {}
+  }
+  if (!Object.keys(tools).length) return
+
+  ctx.state.indexTools = { tools, choices: {} }
+  body.tool_choice = "none"
+  return true
+}
+
+export function onEvent(ev, ctx) {
+  const st = ctx.state.indexTools
+  if (!st || !Array.isArray(ev.choices) || !ev.choices.length) return
+
+  let changed = false
+  for (const c of ev.choices) {
+    const i = c.index ?? 0
+    const held = (st.choices[i] ??= { shown: "", buf: "" })
+    const delta = (c.delta ??= {})
+    if (typeof delta.content === "string" && delta.content) {
+      held.buf += delta.content
+      const cut = c.finish_reason ? held.buf.length : safeLength(held.buf)
+      const at = firstOpener(held.buf)
+      const n = at >= 0 ? at : cut
+      delta.content = held.buf.slice(0, n)
+      held.shown += delta.content
+      held.buf = held.buf.slice(n)
+      changed = true
+    }
+    if (c.finish_reason && held.buf) {
+      const calls = c.finish_reason === "stop" ? parseCalls(held.buf, st.tools, held.shown) : null
+      if (calls) {
+        delta.tool_calls = calls.map((call, index) => ({ index, ...call }))
+        c.finish_reason = "tool_calls"
+      } else {
+        // 不是完整、合法的调用：原样还给用户，不丢字
+        delta.content = (delta.content ?? "") + held.buf
+      }
+      held.buf = ""
+      changed = true
+    }
+  }
+  if (!changed) return
+  return ev.choices.every(isEmpty) && !ev.usage ? null : ev
+}
+
+export function onResponse(body, ctx) {
+  const st = ctx.state.indexTools
+  if (!st || !Array.isArray(body.choices)) return
+  let changed = false
+  for (const c of body.choices) {
+    const text = c.message?.content
+    if (c.finish_reason !== "stop" || typeof text !== "string") continue
+    const at = firstOpener(text)
+    if (at < 0) continue
+    const before = text.slice(0, at)
+    const calls = parseCalls(text.slice(at), st.tools, before)
+    if (!calls) continue
+    c.message.content = before.trim() ? before : null
+    c.message.tool_calls = calls
+    c.finish_reason = "tool_calls"
+    changed = true
+  }
+  return changed ? body : undefined
+}
+
+function wanted(ctx) {
+  const list = Array.isArray(ctx.options?.models) ? ctx.options.models : DEFAULT_MODELS
+  const model = String(ctx.provider?.model ?? ctx.model ?? "")
+  const name = model.slice(model.lastIndexOf("/") + 1).toLowerCase()
+  return list.some((m) => String(m).toLowerCase() === name)
+}
+
+function firstOpener(s) {
+  const at = OPENERS.map((o) => s.indexOf(o)).filter((n) => n >= 0)
+  return at.length ? Math.min(...at) : -1
+}
+
+// 末尾可能是被拆成两块的开始标签，这部分先留着不发
+function safeLength(s) {
+  for (let n = Math.min(s.length, 10); n > 0; n--) {
+    const tail = s.slice(-n)
+    if (OPENERS.some((o) => o.startsWith(tail))) return s.length - n
+  }
+  return s.length
+}
+
+function isEmpty(c) {
+  const d = c.delta ?? {}
+  return !c.finish_reason && !Object.keys(d).some((k) => d[k] != null && d[k] !== "")
+}
+
+// 整段文字必须全是合法调用才算数；有一处不对就返回 null，按普通文字处理。
+// 代码块里的示例、调用后面还跟着正文的，也都不算。
+function parseCalls(text, tools, before) {
+  if ((before.match(/```/g) ?? []).length % 2) return null
+  const calls = []
+  let rest = text.trim()
+  while (rest) {
+    const m = /^(?:<tool_call>\s*)?<function=([^>\s]+)>([\s\S]*?)<\/function>\s*(?:<\/tool_call>\s*(?=<tool_call>|<function=|$)|(?=<function=|<tool_call>|$))/.exec(rest)
+    if (!m || !Object.hasOwn(tools, m[1])) return null
+    const args = parseArgs(m[2], tools[m[1]])
+    if (!args) return null
+    calls.push({ id: newId(), type: "function", function: { name: m[1], arguments: JSON.stringify(args) } })
+    rest = rest.slice(m[0].length)
+  }
+  return calls.length ? calls : null
+}
+
+function parseArgs(text, schema) {
+  const args = {}
+  let rest = text.trim()
+  while (rest) {
+    // 只去掉模板加的首尾各一个换行，值本身的缩进和空行要保留
+    const m = /^<parameter=([^>\s]+)>\n?([\s\S]*?)\n?<\/parameter>\s*(?=<parameter=|$)/.exec(rest)
+    if (!m) return null
+    const v = convert(m[2], schema?.properties?.[m[1]])
+    if (v === undefined) return null
+    args[m[1]] = v
+    rest = rest.slice(m[0].length)
+  }
+  return args
+}
+
+// 按工具的 schema 还原类型；允许字符串的参数一律保持原文
+function convert(raw, schema) {
+  const types = typesOf(schema)
+  if (types.has("string")) return raw
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return types.size ? undefined : raw
+  }
+}
+
+function typesOf(s) {
+  const out = new Set()
+  if (!s || typeof s !== "object") return out
+  for (const t of [].concat(s.type ?? [])) out.add(t)
+  for (const v of [].concat(s.enum ?? [], "const" in s ? [s.const] : [])) if (typeof v === "string") out.add("string")
+  for (const sub of [].concat(s.anyOf ?? [], s.oneOf ?? [])) for (const t of typesOf(sub)) out.add(t)
+  return out
+}
+
+let seq = 0
+function newId() {
+  seq++
+  return `call_index_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}_${seq}`
+}

@@ -1,0 +1,14 @@
+{
+  "name": "magpie-index-tools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "让 Bilibili Index 模型在 magpie 里支持工具调用的网关中间件",
+  "type": "module",
+  "files": ["index-tools.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware"],
+  "scripts": { "test": "node --test" },
+  "magpie": {
+    "middleware": "./index-tools.middleware.js",
+    "options": { "models": ["Index-Nailong-9B"], "maxOutput": 32768 }
+  }
+}
