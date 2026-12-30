@@ -85,14 +85,15 @@ function offerTools(body, ctx) {
   ctx.state.indexTools = { tools, multi, choices: {} }
   body.tool_choice = "none"
   if (Array.isArray(body.messages)) {
-    const path = ctx.options?.forceSkillRead === false ? null : nextSkillRead(body.messages, tools.read)
+    const force = ctx.options?.forceSkillRead !== false && canRead(tools.read)
+    const path = force ? nextSkillRead(body.messages) : null
     if (path) {
       ctx.state.indexTools.forced = path
       // 这一轮的回复会被换成读取调用，不必让模型多写
       delete body.max_completion_tokens
       body.max_tokens = 1
     }
-    body.messages = body.messages.map(nudgeSkill)
+    body.messages = remindSkills(body.messages, force)
   }
   return true
 }
@@ -110,22 +111,56 @@ const SKILL_NUDGE =
 // 返回下一个要读的路径；读完了，或模型已经开始自己干活，返回 null
 const MAX_SKILL_READS = 5
 
-function nextSkillRead(messages, read) {
-  if (!typesOf(read?.properties?.path).has("string") || (read.required ?? []).some((k) => k !== "path")) return null
-  const at = messages.findLastIndex((m) => m?.role === "user")
-  const block = at >= 0 && SKILL_BLOCK.exec(textOf(messages[at].content))?.[0]
-  if (!block) return null
+function canRead(read) {
+  return typesOf(read?.properties?.path).has("string") && (read.required ?? []).every((k) => k === "path")
+}
 
-  const queue = skillFiles(block, messages)
-  for (let n = 0, i = at + 1; n < queue.length && n < MAX_SKILL_READS; n++, i += 2) {
-    if (i === messages.length) return queue[n]
+function nextSkillRead(messages) {
+  return skillReads(messages, messages.findLastIndex((m) => m?.role === "user"))?.next ?? null
+}
+
+// 从第 at 条的技能命令往后核对读取进度。没读完返回 { next: 路径 }；
+// 读完返回 { end: 最后一条读取结果之后的位置 }；不是技能命令或对不上，返回 null
+function skillReads(messages, at) {
+  const block = messages[at]?.role === "user" && SKILL_BLOCK.exec(textOf(messages[at].content))?.[0]
+  const queue = block ? skillFiles(block, messages) : []
+  if (!queue.length) return null
+
+  let i = at + 1
+  for (let n = 0; n < queue.length && n < MAX_SKILL_READS; n++, i += 2) {
+    if (i === messages.length) return { next: queue[n] }
     const calls = messages[i]?.tool_calls
     const result = messages[i + 1]
     if (calls?.length !== 1 || pathOf(calls[0]) !== queue[n] || result?.role !== "tool") return null
     const next = /Its instructions are in its SKILL\.md at `([^`\n]+)`/.exec(textOf(result.content))?.[1]
     if (isSkillFile(next) && !queue.includes(next)) queue.push(next)
   }
-  return null
+  return { end: i }
+}
+
+// 光读完还不够，模型常常只把说明介绍一遍。所以紧跟在读取结果后面，明确要求它执行。
+// 历史里的技能命令也照样补，保持每轮前缀一致；没有强制读取的，退回到补一句提示。
+// 不催它用工具：实测一催，它就会乱写文件，甚至想覆盖 SKILL.md 本身
+function remindSkills(messages, force) {
+  const orders = new Map()
+  const out = messages.map((m, i) => {
+    const done = force ? skillReads(messages, i) : null
+    if (done?.end) orders.set(done.end, { role: "user", content: skillOrder(m) })
+    return done ? m : nudgeSkill(m)
+  })
+  for (const [end, order] of [...orders].reverse()) out.splice(end, 0, order)
+  return out
+}
+
+function skillOrder(m) {
+  const text = textOf(m.content)
+  const block = SKILL_BLOCK.exec(text)[0]
+  const command = "/" + /name="([^"]*)"/.exec(block)[1]
+  const args = text.slice(block.length).trim()
+  // 不要写成列表：amrules 这类技能会把列表误当成用户的规则
+  return `现在执行上面读到的说明，把它当成我直接对你下的指令。直接给出说明要求的结果，按说明里的格式写，不要介绍、复述或总结这份说明。事实只能来自我们的对话和工具结果，不要编造。没有真正调用工具做过的事，不要说已经做了。用中文回答，除非我另有要求。
+
+` + (args ? `我的命令是：${command} ${args}\n其中“${args}”是我给的参数，说明里有默认值时也以它为准。` : `我的命令是：${command}（没有带参数）`)
 }
 
 // 技能块要读哪些文件：写明的唯一路径 > 整段只是让调用别的技能时，那些技能的文件 > 技能自己的文件

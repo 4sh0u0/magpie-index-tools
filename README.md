@@ -55,7 +55,18 @@
 
 读到的文件如果只是指向另一个 `SKILL.md`，会接着读，最多连读 5 个。需要有只需 `path` 参数的 `read` 工具。
 
-这只保证文件真的被读取，不保证模型照做：实测 `amcheckpoint` 仍会编造内容，`wait-what` 读完只复述了说明。
+读完后，中间件会在读取结果后面补一条用户消息，要求模型现在就执行说明、直接给结果，并把命令后面带的话标明为参数。这条消息只加在发给模型的请求里，pi 的会话记录里看不到。
+
+实测（`Index-Nailong-9B`，pi）：
+
+| 效果 | 技能 |
+| --- | --- |
+| 能照做 | `grill-me`、`grill-with-docs`、`amhelp`、`to-questionnaire`；对话里有实际内容时的 `amcheckpoint`（格式对，但会把只是建议过的步骤写成已完成） |
+| 只做一半 | `amcodeword`：当次照做，下一条回复就忘了；`handoff`：只写出内容，不保存文件 |
+| 做不到 | `wait-what`、`tdd`、`amrules`；`lark-contact` 这类要运行命令的，只写出命令，不真的运行 |
+| 会编造 | 新会话里直接用 `amcheckpoint`：没有内容可总结，就拿技能列表编一个项目 |
+
+没有催模型多用工具：试过几种写法，它会往技能目录里乱写文件，甚至想覆盖 `SKILL.md` 本身。
 
 ## 安装
 
@@ -83,7 +94,7 @@ omp --approval-mode=always-ask --model magpie/bilibili/Index-Nailong-9B
 | `models` | 见上表 | 开放工具的模型（不含供应商前缀） |
 | `chatModels` | 见上表 | 去掉工具、只聊天的模型 |
 | `maxOutput` | `32768` | `max_tokens` 的上限，且不超过上下文的八分之一 |
-| `forceSkillRead` | `true` | 设为 `false` 可关闭强制读取技能文件 |
+| `forceSkillRead` | `true` | 设为 `false` 可关闭强制读取技能文件和读完后的执行要求 |
 | `multiCalls` | `false` | 是否允许一次回复包含多个调用，见下方安全提醒 |
 
 ## 安全提醒

@@ -133,7 +133,7 @@ test("遵守 tool_choice 的工具范围", () => {
 test("单独的技能块补上执行指示，其他消息不动", () => {
   const skill = '<skill name="a" location="/a/SKILL.md">\n读 SKILL.md\n</skill>'
   const messages = [skill, [{ type: "text", text: skill }], skill + "\n翻译这句话", "你好"].map((content) => ({ role: "user", content }))
-  const got = start({ messages }).out.messages
+  const got = start({ messages }, undefined, undefined, { forceSkillRead: false }).out.messages
   assert.match(got[0].content, /<\/skill>\n\n先用 read/)
   assert.equal(got[1].content.length, 2)
   assert.deepEqual(got.slice(2), messages.slice(2))
@@ -209,4 +209,32 @@ test("只指向别的技能时，一路读到真正的说明", () => {
   assert.equal(next(sys, ask('Call the Skill tool with "other".')), "/other/SKILL.md") // 没列出的按同级目录推算
   assert.equal(next(sys, ask('先做事。\nThen call the Skill tool with "g".')), "/a/SKILL.md")
   assert.equal(next(...one, ...did("/p/g/SKILL.md", "Its instructions are in its SKILL.md at `/etc/passwd`")), undefined)
+})
+
+test("读完技能后紧跟一条执行要求，历史里的也保持不变", () => {
+  const ask = (args) => ({ role: "user", content: `<skill name="s" location="/s/SKILL.md">\n说明\n</skill>${args}` })
+  const read = (path) => [
+    { role: "assistant", tool_calls: [{ id: "1", type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } }] },
+    { role: "tool", tool_call_id: "1", content: "正文" },
+  ]
+  const run = (messages, options) => start({ messages }, undefined, undefined, options).out.messages
+  const first = [{ role: "user", content: "hi" }, ask("\n\n喵喵喵"), ...read("/s/SKILL.md")]
+
+  const one = run(first)
+  assert.deepEqual(one.slice(0, 4), first)
+  assert.equal(one.length, 5)
+  assert.equal(one[4].role, "user")
+  assert.match(one[4].content, /我的命令是：\/s 喵喵喵\n其中“喵喵喵”是我给的参数/)
+
+  // 后面继续聊、再用一次技能，前面的部分一字不差
+  const later = [...first, { role: "assistant", content: "好" }, ask(""), ...read("/s/SKILL.md")]
+  const two = run(later)
+  assert.deepEqual(two.slice(0, 5), one)
+  assert.equal(two.length, 10)
+  assert.match(two[9].content, /我的命令是：\/s（没有带参数）$/)
+
+  // 没读完、模型读了别的、关闭选项时都不加
+  assert.equal(run(first.slice(0, 2)).length, 2)
+  assert.equal(run([ask("x"), ...read("/other/SKILL.md")]).length, 3)
+  assert.equal(run(first, { forceSkillRead: false }).length, 4)
 })
