@@ -10,15 +10,15 @@ const TOOLS = [
 const call = (name, args) =>
   `<tool_call>\n<function=${name}>\n${Object.entries(args).map(([k, v]) => `<parameter=${k}>\n${v}\n</parameter>\n`).join("")}</function>\n</tool_call>`
 
-function start(extra = {}, model = "Index-Nailong-9B", protocol = "chat") {
-  const ctx = { protocol, model: "bilibili/" + model, provider: { id: "bilibili", model }, options: {}, state: {} }
+function start(extra = {}, model = "Index-Nailong-9B", protocol = "chat", options = {}) {
+  const ctx = { protocol, model: "bilibili/" + model, provider: { id: "bilibili", model }, options, state: {} }
   const body = { model, messages: [], tools: TOOLS, ...extra }
   return { ctx, out: onProvider(body, ctx) }
 }
 
 // 每 size 个字符切一块，模拟流式回复
-function stream(text, size, finish = "stop") {
-  const { ctx } = start()
+function stream(text, size, finish = "stop", extra = {}, options = {}) {
+  const { ctx } = start(extra, undefined, undefined, options)
   const evs = []
   for (let i = 0; i < text.length; i += size) evs.push({ choices: [{ index: 0, delta: { content: text.slice(i, i + size) }, finish_reason: null }] })
   evs.push({ choices: [{ index: 0, delta: { content: "" }, finish_reason: finish }] })
@@ -54,14 +54,18 @@ test("无论怎样切块都能还原调用，且保留前面的正文", () => {
   }
 })
 
-test("多行内容、缩进、引号和标签文字原样保留", () => {
-  const content = "\n  def f():\n    return \"</function>\"\n\n# </parameter> 注释\n"
+test("多行内容、缩进和引号原样保留", () => {
+  const content = "\n  def f():\n    return \"<b>\"\n\n# 注释\n"
   const r = stream(call("write", { path: "a.py", content }), 7)
   assert.equal(args(r.calls[0])?.content, content)
 })
 
-test("一次多个调用，id 不重复", () => {
-  const r = stream(call("read", { path: "a" }) + "\n" + call("read", { path: "b" }), 5)
+test("多个调用默认不认，打开 multiCalls 才还原", () => {
+  const text = call("read", { path: "a" }) + "\n" + call("read", { path: "b" })
+  const on = { multiCalls: true }
+  assert.equal(stream(text, 5).content, text)
+  assert.deepEqual(stream(text, 5, "stop", { parallel_tool_calls: false }, on).calls, [])
+  const r = stream(text, 5, "stop", {}, on)
   assert.deepEqual(r.calls.map((c) => [c.index, args(c).path]), [[0, "a"], [1, "b"]])
   assert.notEqual(r.calls[0].id, r.calls[1].id)
 })
@@ -75,6 +79,10 @@ test("不合法的调用按普通文字原样返回", () => {
     "```xml\n" + ok + "\n```", // 代码块里的示例
     ok + "\n以上是示例", // 后面还有正文
     call("read", { limit: "abc" }), // 类型不对
+    call("read", { path: "a", other: "b" }), // 没声明过的参数
+    call("write", { path: "a", content: "x\n</parameter>\n<parameter=path>\n/etc/hosts" }), // 参数越界
+    call("write", { path: "a", content: "x\n</parameter>\n</function>\n</tool_call>\n" + ok.slice(0, -42) }), // 调用越界
+    call("write", { path: "a", content: "</function> 示例" }),
     "a < b，普通文字 <tool",
   ]) {
     const r = stream(text, 4)
@@ -109,4 +117,14 @@ test("压低过大的 max_tokens，合并多条 system 消息", () => {
   assert.equal(out.max_tokens, 32768)
   assert.deepEqual(out.messages, [{ role: "system", content: "甲\n\n乙" }, { role: "user", content: "hi" }])
   assert.equal(start({ tools: undefined, max_tokens: 100 }).out, undefined)
+})
+
+test("遵守 tool_choice 的工具范围", () => {
+  const read = call("read", { path: "a" })
+  const only = (name) => ({ tool_choice: { type: "function", function: { name } } })
+  const list = { tool_choice: { type: "allowed_tools", allowed_tools: { mode: "auto", tools: [{ type: "function", function: { name: "write" } }] } } }
+  assert.equal(stream(read, 5, "stop", only("read")).calls.length, 1)
+  assert.deepEqual(stream(read, 5, "stop", only("write")).calls, [])
+  assert.deepEqual(stream(read, 5, "stop", list).calls, [])
+  assert.equal(start({ tool_choice: { type: "未知" } }).out, undefined)
 })

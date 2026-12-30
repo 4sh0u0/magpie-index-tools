@@ -11,7 +11,7 @@
 | 请求 | 把 `tool_choice` 改成 `"none"`；压低过大的 `max_tokens`；合并多条 system 消息 |
 | 回复 | 把 `<tool_call><function=…>` 文字还原成标准的 `tool_calls`，流式和非流式都支持 |
 
-只有完整、工具名存在、参数类型正确、不在代码块里、后面也没有其他正文的调用才会还原；其余一律按普通文字原样返回。
+只有完整、工具在允许范围内、参数已声明且类型正确、参数值里没有调用标签、不在代码块里、后面也没有其他正文的调用才会还原；其余一律按普通文字原样返回。
 
 ## 安装
 
@@ -38,6 +38,7 @@ omp --approval-mode=always-ask --model magpie/bilibili/Index-Nailong-9B
 | --- | --- | --- |
 | `models` | `["Index-Nailong-9B"]` | 对哪些模型生效（不含供应商前缀） |
 | `maxOutput` | `32768` | `max_tokens` 的上限 |
+| `multiCalls` | `false` | 是否允许一次回复包含多个调用，见下方安全提醒 |
 
 `Index-Translate-35B-A3B` 不建议加进来：实测它会编造文件内容，写出的调用也缺标签。
 
@@ -45,8 +46,11 @@ omp --approval-mode=always-ask --model magpie/bilibili/Index-Nailong-9B
 
 omp 默认不执行模型用文字写出的调用，因为文件或网页里的恶意内容可能诱导模型写出一条。经过本中间件后，omp 看到的已经是正常调用，这层拦截不再起作用。请搭配 `--approval-mode=always-ask` 使用，不要让它自动执行命令。
 
+模型写出的调用格式没有转义。如果参数值里混入伪造的结束标签，后面的内容可能被当成另一个调用，仅凭文字无法区分。所以默认一次回复只认一个调用，多个时按普通文字返回；打开 `multiCalls` 就要承担这个风险。
+
 ## 已知限制
 
+- 参数值里含有 `<function`、`</parameter>` 这类标签时不会还原，所以不能用它写包含这些标签的文件。
 - 模型偶尔会写出格式错误的调用，这时会显示为普通文字，重试即可。
 - 上游不支持强制调用，`tool_choice` 为 `required` 或指定工具时，只能由模型自己决定是否调用。
 

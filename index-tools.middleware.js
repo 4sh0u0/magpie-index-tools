@@ -9,6 +9,7 @@
 
 const DEFAULT_MODELS = ["Index-Nailong-9B"]
 const DEFAULT_MAX_OUTPUT = 32768
+const TAG = /<\/?(?:tool_call>|function\b|parameter\b)/
 const OPENERS = ["<tool_call>", "<function="]
 
 export function onProvider(body, ctx) {
@@ -48,15 +49,32 @@ function textOf(content) {
 function offerTools(body, ctx) {
   if (!Array.isArray(body.tools) || !body.tools.length || body.tool_choice === "none") return
 
+  const allowed = allowedNames(body.tool_choice)
+  if (!allowed) return
   const tools = {}
   for (const t of body.tools) {
+    if (!allowed(t?.function?.name)) continue
     if (t?.type === "function" && t.function?.name) tools[t.function.name] = t.function.parameters ?? {}
   }
   if (!Object.keys(tools).length) return
 
-  ctx.state.indexTools = { tools, choices: {} }
+  // 这种文字格式没有转义：参数值里若混入结束标签，和真的第二个调用无法区分，
+  // 所以默认一次回复只认一个调用
+  const multi = ctx.options?.multiCalls === true && body.parallel_tool_calls !== false
+  ctx.state.indexTools = { tools, multi, choices: {} }
   body.tool_choice = "none"
   return true
+}
+
+// tool_choice 改成 "none" 后上游不再替我们限制工具，范围要在这里守住。
+// 返回判断函数；不认识的写法返回 null，不启用还原
+function allowedNames(choice) {
+  if (choice == null || choice === "auto" || choice === "required") return () => true
+  if (choice.type === "function" && choice.function?.name) return (n) => n === choice.function.name
+  const list = choice.type === "allowed_tools" && choice.allowed_tools?.tools
+  if (!Array.isArray(list)) return null
+  const names = list.map((t) => t?.function?.name)
+  return (n) => names.includes(n)
 }
 
 export function onEvent(ev, ctx) {
@@ -79,7 +97,7 @@ export function onEvent(ev, ctx) {
       changed = true
     }
     if (c.finish_reason && held.buf) {
-      const calls = c.finish_reason === "stop" ? parseCalls(held.buf, st.tools, held.shown) : null
+      const calls = c.finish_reason === "stop" ? parseCalls(held.buf, st, held.shown) : null
       if (calls) {
         delta.tool_calls = calls.map((call, index) => ({ index, ...call }))
         c.finish_reason = "tool_calls"
@@ -105,7 +123,7 @@ export function onResponse(body, ctx) {
     const at = firstOpener(text)
     if (at < 0) continue
     const before = text.slice(0, at)
-    const calls = parseCalls(text.slice(at), st.tools, before)
+    const calls = parseCalls(text.slice(at), st, before)
     if (!calls) continue
     c.message.content = before.trim() ? before : null
     c.message.tool_calls = calls
@@ -143,7 +161,7 @@ function isEmpty(c) {
 
 // 整段文字必须全是合法调用才算数；有一处不对就返回 null，按普通文字处理。
 // 代码块里的示例、调用后面还跟着正文的，也都不算。
-function parseCalls(text, tools, before) {
+function parseCalls(text, { tools, multi }, before) {
   if ((before.match(/```/g) ?? []).length % 2) return null
   const calls = []
   let rest = text.trim()
@@ -155,7 +173,7 @@ function parseCalls(text, tools, before) {
     calls.push({ id: newId(), type: "function", function: { name: m[1], arguments: JSON.stringify(args) } })
     rest = rest.slice(m[0].length)
   }
-  return calls.length ? calls : null
+  return calls.length === 1 || (multi && calls.length) ? calls : null
 }
 
 function parseArgs(text, schema) {
@@ -164,8 +182,9 @@ function parseArgs(text, schema) {
   while (rest) {
     // 只去掉模板加的首尾各一个换行，值本身的缩进和空行要保留
     const m = /^<parameter=([^>\s]+)>\n?([\s\S]*?)\n?<\/parameter>\s*(?=<parameter=|$)/.exec(rest)
-    if (!m) return null
-    const v = convert(m[2], schema?.properties?.[m[1]])
+    // 参数重复、没声明过，或值里带调用标签，都可能是内容越界，不猜
+    if (!m || Object.hasOwn(args, m[1]) || !Object.hasOwn(schema?.properties ?? {}, m[1]) || TAG.test(m[2])) return null
+    const v = convert(m[2], schema.properties[m[1]])
     if (v === undefined) return null
     args[m[1]] = v
     rest = rest.slice(m[0].length)
