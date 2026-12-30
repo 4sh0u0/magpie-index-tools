@@ -63,7 +63,20 @@ function offerTools(body, ctx) {
   const multi = ctx.options?.multiCalls === true && body.parallel_tool_calls !== false
   ctx.state.indexTools = { tools, multi, choices: {} }
   body.tool_choice = "none"
+  if (Array.isArray(body.messages)) body.messages = body.messages.map(nudgeSkill)
   return true
+}
+
+// pi 的 /skill 命令只发一段 <skill>…</skill>，模型常把它当背景资料，只回一句问候。
+// 补一句明确的指示。历史消息也一起补，这样每轮的前缀不变，不影响上游缓存
+const SKILL_ONLY = /^\s*<skill name="[^"]*"[^>]*>[\s\S]*<\/skill>\s*$/
+const SKILL_NUDGE =
+  "\n\n先用 read 工具读取上面提到的 SKILL.md（没提到文件就直接按上面的说明做），再照着做，用中文回答。不要只打招呼。"
+
+function nudgeSkill(m) {
+  if (m?.role !== "user" || !SKILL_ONLY.test(textOf(m.content))) return m
+  if (typeof m.content === "string") return { ...m, content: m.content + SKILL_NUDGE }
+  return { ...m, content: [...m.content, { type: "text", text: SKILL_NUDGE }] }
 }
 
 // tool_choice 改成 "none" 后上游不再替我们限制工具，范围要在这里守住。

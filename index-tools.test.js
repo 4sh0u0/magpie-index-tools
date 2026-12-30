@@ -128,3 +128,12 @@ test("遵守 tool_choice 的工具范围", () => {
   assert.deepEqual(stream(read, 5, "stop", list).calls, [])
   assert.equal(start({ tool_choice: { type: "未知" } }).out, undefined)
 })
+
+test("单独的技能块补上执行指示，其他消息不动", () => {
+  const skill = '<skill name="a" location="/a/SKILL.md">\n读 SKILL.md\n</skill>'
+  const messages = [skill, [{ type: "text", text: skill }], skill + "\n翻译这句话", "你好"].map((content) => ({ role: "user", content }))
+  const got = start({ messages }).out.messages
+  assert.match(got[0].content, /<\/skill>\n\n先用 read/)
+  assert.equal(got[1].content.length, 2)
+  assert.deepEqual(got.slice(2), messages.slice(2))
+})
