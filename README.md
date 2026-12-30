@@ -16,7 +16,8 @@
 ## 安装
 
 ```bash
-magpie plugin add github:4sh0u0/magpie-index-tools
+git clone https://github.com/4sh0u0/magpie-index-tools.git
+magpie plugin add ./magpie-index-tools
 ```
 
 中间件只处理 Chat Completions 协议，所以要让这个模型走 Chat：
@@ -25,7 +26,7 @@ magpie plugin add github:4sh0u0/magpie-index-tools
 magpie model api bilibili/Index-Nailong-9B chat
 ```
 
-然后启动 omp：
+最后启动 omp：
 
 ```bash
 omp --approval-mode=always-ask --model magpie/bilibili/Index-Nailong-9B
