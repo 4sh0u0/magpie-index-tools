@@ -85,7 +85,7 @@ function offerTools(body, ctx) {
   ctx.state.indexTools = { tools, multi, choices: {} }
   body.tool_choice = "none"
   if (Array.isArray(body.messages)) {
-    const path = ctx.options?.forceSkillRead === false ? null : skillFile(body.messages.at(-1), tools.read)
+    const path = ctx.options?.forceSkillRead === false ? null : nextSkillRead(body.messages, tools.read)
     if (path) {
       ctx.state.indexTools.forced = path
       // 这一轮的回复会被换成读取调用，不必让模型多写
@@ -105,15 +105,64 @@ const SKILL_BLOCK = /^\s*<skill name="[^"]*"[^>]*>[\s\S]*?<\/skill>/
 const SKILL_NUDGE =
   "\n\n先用 read 工具读取上面提到的 SKILL.md（没提到文件就直接按上面的说明做），再照着做，用中文回答。不要只打招呼。"
 
-// 聊过几句后，模型常常假装读过文件。所以刚发出技能命令的那一轮不问模型，直接替它读。
-// 只认反引号里唯一的一个 SKILL.md 绝对路径，且 read 工具只需要 path 参数；否则返回 null
-function skillFile(m, read) {
-  const text = m?.role === "user" && SKILL_BLOCK.exec(textOf(m.content))?.[0]
-  if (!text) return null
+// 聊过几句后，模型常常假装读过文件。所以发出技能命令后，先不问模型，直接替它把文件读完。
+// 有的技能只是指向另一个技能，那个文件里可能又只写着真正的路径，所以要一轮轮跟下去。
+// 返回下一个要读的路径；读完了，或模型已经开始自己干活，返回 null
+const MAX_SKILL_READS = 5
+
+function nextSkillRead(messages, read) {
   if (!typesOf(read?.properties?.path).has("string") || (read.required ?? []).some((k) => k !== "path")) return null
-  const paths = new Set([...text.matchAll(/`(\/[^`\n]*\/SKILL\.md)`/g)].map((x) => x[1]))
-  const [path] = paths
-  return paths.size === 1 && !path.split("/").includes("..") ? path : null
+  const at = messages.findLastIndex((m) => m?.role === "user")
+  const block = at >= 0 && SKILL_BLOCK.exec(textOf(messages[at].content))?.[0]
+  if (!block) return null
+
+  const queue = skillFiles(block, messages)
+  for (let n = 0, i = at + 1; n < queue.length && n < MAX_SKILL_READS; n++, i += 2) {
+    if (i === messages.length) return queue[n]
+    const calls = messages[i]?.tool_calls
+    const result = messages[i + 1]
+    if (calls?.length !== 1 || pathOf(calls[0]) !== queue[n] || result?.role !== "tool") return null
+    const next = /Its instructions are in its SKILL\.md at `([^`\n]+)`/.exec(textOf(result.content))?.[1]
+    if (isSkillFile(next) && !queue.includes(next)) queue.push(next)
+  }
+  return null
+}
+
+// 技能块要读哪些文件：写明的唯一路径 > 整段只是让调用别的技能时，那些技能的文件 > 技能自己的文件
+function skillFiles(block, messages) {
+  const paths = new Set([...block.matchAll(/`(\/[^`\n]*\/SKILL\.md)`/g)].map((x) => x[1]))
+  if (paths.size === 1 && isSkillFile([...paths][0])) return [...paths]
+
+  const own = /^\s*<skill name="[^"]*" location="([^"]*)"/.exec(block)?.[1]
+  if (!isSkillFile(own)) return []
+  const body = block.replace(/^\s*<skill [^>]*>|<\/skill>$/g, "").replace(/^\s*References are relative to .*$/m, "").trim()
+  if (/^Call the Skill tool\b.*$/.test(body)) {
+    const files = [...body.matchAll(/["`]([\w:-]+)["`]/g)].map((x) => skillLocation(x[1], own, messages))
+    if (files.length && files.every(isSkillFile)) return [...new Set(files)]
+  }
+  return [own]
+}
+
+// pi 在系统提示的 <available_skills> 里列出了技能的文件位置，但不列只能由用户调用的技能；
+// 没列出的按同级目录推算
+function skillLocation(name, own, messages) {
+  for (const m of messages) {
+    if (m?.role !== "system" && m?.role !== "developer") continue
+    for (const [, item] of textOf(m.content).matchAll(/<skill>([\s\S]*?)<\/skill>/g)) {
+      if (/<name>(.*?)<\/name>/.exec(item)?.[1] === name) return /<location>(.*?)<\/location>/.exec(item)?.[1]
+    }
+  }
+  return own.replace(/[^/]+\/SKILL\.md$/, `${name}/SKILL.md`)
+}
+
+function isSkillFile(path) {
+  return typeof path === "string" && /^\/.*\/SKILL\.md$/.test(path) && !path.split("/").includes("..")
+}
+
+function pathOf(call) {
+  try {
+    return call.function.name === "read" ? JSON.parse(call.function.arguments).path : undefined
+  } catch {}
 }
 
 function readCall(path) {

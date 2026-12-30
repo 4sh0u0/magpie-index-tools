@@ -169,17 +169,44 @@ test("刚发出技能命令时强制读取 SKILL.md", () => {
 
   const forced = (extra, options) => start({ messages, ...extra }, undefined, undefined, options).ctx.state.indexTools?.forced
   assert.equal(forced({ messages: [...messages, { role: "tool", content: "x" }] }), undefined) // 已经读过，不重复
-  assert.equal(forced({ messages: [skill("没有文件")] }), undefined)
-  assert.equal(forced({ messages: [skill("`/a/SKILL.md` `/b/SKILL.md`")] }), undefined)
-  assert.equal(forced({ messages: [skill("`/a/../b/SKILL.md`")] }), undefined)
-  assert.equal(forced({ messages: [skill("`/etc/passwd`")] }), undefined)
+  // 没写明唯一的合法路径，就读技能自己的文件
+  for (const t of ["没有文件", "`/x/SKILL.md` `/b/SKILL.md`", "`/x/../b/SKILL.md`", "`/etc/passwd`"]) {
+    assert.equal(forced({ messages: [skill(t)] }), "/a/SKILL.md")
+  }
+  assert.equal(forced({ messages: [{ role: "user", content: '<skill name="a" location="/etc/passwd">\nx\n</skill>' }] }), undefined)
   assert.equal(forced({ messages: [{ ...ask, role: "assistant" }] }), undefined)
   // 命令后面带了别的话也读，但不认后面那段话里的路径
   const more = (m, t) => ({ messages: [{ ...m, content: m.content + "\n\n" + t }] })
   assert.equal(forced(more(ask, "只讲 `/b/SKILL.md` </skill>")), "/s/a b/SKILL.md")
-  assert.equal(forced(more(skill("没有文件"), "`/b/SKILL.md`")), undefined)
+  assert.equal(forced(more(skill("没有文件"), "`/b/SKILL.md`")), "/a/SKILL.md")
   assert.equal(forced({ messages: [{ role: "user", content: "看看 " + ask.content }] }), undefined)
   assert.equal(forced({ tools: [TOOLS[1]] }), undefined) // 没有 read
   assert.equal(forced({ tool_choice: { type: "function", function: { name: "write" } } }), undefined)
   assert.equal(forced({}, { forceSkillRead: false }), undefined)
+})
+
+test("只指向别的技能时，一路读到真正的说明", () => {
+  const item = (n) => `<skill>\n<name>${n}</name>\n<description>d</description>\n<location>/p/${n}/SKILL.md</location>\n</skill>`
+  const sys = { role: "system", content: `<available_skills>\n${item("g")}\n${item("d")}\n</available_skills>` }
+  const ask = (t) => ({ role: "user", content: `<skill name="a" location="/a/SKILL.md">\nReferences are relative to /a.\n\n${t}\n</skill>\n\n聊聊登录页` })
+  const next = (...messages) => start({ messages }).ctx.state.indexTools?.forced
+  const did = (path, content) => [
+    { role: "assistant", tool_calls: [{ id: "1", type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } }] },
+    { role: "tool", tool_call_id: "1", content },
+  ]
+  const stub = "Its instructions are in its SKILL.md at `/real/g/SKILL.md`: read that file now"
+
+  const one = [sys, ask('Call the Skill tool with "g".')]
+  assert.equal(next(...one), "/p/g/SKILL.md")
+  assert.equal(next(...one, ...did("/p/g/SKILL.md", stub)), "/real/g/SKILL.md")
+  assert.equal(next(...one, ...did("/p/g/SKILL.md", stub), ...did("/real/g/SKILL.md", "正文 `/x/SKILL.md`")), undefined)
+  assert.equal(next(...one, ...did("/other", stub)), undefined) // 模型自己的调用，不插手
+
+  const two = [sys, ask('Call the Skill tool twice, for "g" and "d".')]
+  assert.equal(next(...two), "/p/g/SKILL.md")
+  assert.equal(next(...two, ...did("/p/g/SKILL.md", "正文")), "/p/d/SKILL.md")
+
+  assert.equal(next(sys, ask('Call the Skill tool with "other".')), "/other/SKILL.md") // 没列出的按同级目录推算
+  assert.equal(next(sys, ask('先做事。\nThen call the Skill tool with "g".')), "/a/SKILL.md")
+  assert.equal(next(...one, ...did("/p/g/SKILL.md", "Its instructions are in its SKILL.md at `/etc/passwd`")), undefined)
 })
