@@ -151,3 +151,30 @@ test("按上下文长度限制回复长度", () => {
   const max = (m) => start({ max_tokens: 262144 }, m).out.max_tokens
   assert.deepEqual(["Index-Nailong-9B", "Index-Translate-9B", "Index-Translate-35B-A3B"].map(max), [32768, 4096, 3072])
 })
+
+test("刚发出技能命令时强制读取 SKILL.md", () => {
+  const skill = (t) => ({ role: "user", content: `<skill name="a" location="/a/SKILL.md">\n${t}\n</skill>` })
+  const ask = skill("see `/s/a b/SKILL.md`: read it")
+  const messages = [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }, ask]
+  const r = stream("已读取，内容是……", 3, "length", { messages })
+  assert.deepEqual([r.content, r.reason, r.calls.length], ["", "tool_calls", 1])
+  assert.equal(r.calls[0].function.name, "read")
+  assert.deepEqual(args(r.calls[0]), { path: "/s/a b/SKILL.md" })
+
+  const { ctx, out } = start({ messages, max_completion_tokens: 9000 })
+  assert.equal(out.max_tokens, 1)
+  assert.equal("max_completion_tokens" in out, false)
+  const c = onResponse({ choices: [{ message: { content: "假装" }, finish_reason: "length" }] }, ctx).choices[0]
+  assert.deepEqual([c.finish_reason, c.message.content, args(c.message.tool_calls[0]).path], ["tool_calls", null, "/s/a b/SKILL.md"])
+
+  const forced = (extra, options) => start({ messages, ...extra }, undefined, undefined, options).ctx.state.indexTools?.forced
+  assert.equal(forced({ messages: [...messages, { role: "tool", content: "x" }] }), undefined) // 已经读过，不重复
+  assert.equal(forced({ messages: [skill("没有文件")] }), undefined)
+  assert.equal(forced({ messages: [skill("`/a/SKILL.md` `/b/SKILL.md`")] }), undefined)
+  assert.equal(forced({ messages: [skill("`/a/../b/SKILL.md`")] }), undefined)
+  assert.equal(forced({ messages: [skill("`/etc/passwd`")] }), undefined)
+  assert.equal(forced({ messages: [{ ...ask, role: "assistant" }] }), undefined)
+  assert.equal(forced({ tools: [TOOLS[1]] }), undefined) // 没有 read
+  assert.equal(forced({ tool_choice: { type: "function", function: { name: "write" } } }), undefined)
+  assert.equal(forced({}, { forceSkillRead: false }), undefined)
+})

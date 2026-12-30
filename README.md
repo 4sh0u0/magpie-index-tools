@@ -40,10 +40,12 @@
 
 | 阶段 | 中间件做的事 |
 | --- | --- |
-| 请求 | 把 `tool_choice` 改成 `"none"`；压低过大的 `max_tokens`；合并多条 system 消息；给单独的 `/skill` 命令补一句“读取并执行”，免得模型只回问候 |
+| 请求 | 把 `tool_choice` 改成 `"none"`；压低过大的 `max_tokens`；合并多条 system 消息；单独的 `/skill` 命令直接替模型发出读取 `SKILL.md` 的调用 |
 | 回复 | 把 `<tool_call><function=…>` 文字还原成标准的 `tool_calls`，流式和非流式都支持 |
 
 只有完整、工具在允许范围内、参数已声明且类型正确、参数值里没有调用标签、不在代码块里、后面也没有其他正文的调用才会还原；其余一律按普通文字原样返回。
+
+强制读取技能文件：聊过几句后再用 `/skill`，模型常常只回问候，或假装读过文件。所以刚发出技能命令的那一轮，中间件会丢掉模型的回复，换成对 `SKILL.md` 的 `read` 调用。只认技能块里用反引号写出的唯一一个 `SKILL.md` 绝对路径（magpie 同步到 pi 的技能就是这种写法），而且要有只需 `path` 参数的 `read` 工具；否则只补一句“先读取再照着做”。这只保证文件真的被读取，不保证模型照做：实测 `amcheckpoint` 仍会编造内容。
 
 ## 安装
 
@@ -71,6 +73,7 @@ omp --approval-mode=always-ask --model magpie/bilibili/Index-Nailong-9B
 | `models` | 见上表 | 开放工具的模型（不含供应商前缀） |
 | `chatModels` | 见上表 | 去掉工具、只聊天的模型 |
 | `maxOutput` | `32768` | `max_tokens` 的上限，且不超过上下文的八分之一 |
+| `forceSkillRead` | `true` | 设为 `false` 可关闭强制读取技能文件 |
 | `multiCalls` | `false` | 是否允许一次回复包含多个调用，见下方安全提醒 |
 
 ## 安全提醒

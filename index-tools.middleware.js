@@ -84,7 +84,16 @@ function offerTools(body, ctx) {
   const multi = ctx.options?.multiCalls === true && body.parallel_tool_calls !== false
   ctx.state.indexTools = { tools, multi, choices: {} }
   body.tool_choice = "none"
-  if (Array.isArray(body.messages)) body.messages = body.messages.map(nudgeSkill)
+  if (Array.isArray(body.messages)) {
+    const path = ctx.options?.forceSkillRead === false ? null : skillFile(body.messages.at(-1), tools.read)
+    if (path) {
+      ctx.state.indexTools.forced = path
+      // 这一轮的回复会被换成读取调用，不必让模型多写
+      delete body.max_completion_tokens
+      body.max_tokens = 1
+    }
+    body.messages = body.messages.map(nudgeSkill)
+  }
   return true
 }
 
@@ -93,6 +102,21 @@ function offerTools(body, ctx) {
 const SKILL_ONLY = /^\s*<skill name="[^"]*"[^>]*>[\s\S]*<\/skill>\s*$/
 const SKILL_NUDGE =
   "\n\n先用 read 工具读取上面提到的 SKILL.md（没提到文件就直接按上面的说明做），再照着做，用中文回答。不要只打招呼。"
+
+// 聊过几句后，模型常常假装读过文件。所以刚发出技能命令的那一轮不问模型，直接替它读。
+// 只认反引号里唯一的一个 SKILL.md 绝对路径，且 read 工具只需要 path 参数；否则返回 null
+function skillFile(m, read) {
+  const text = textOf(m?.content)
+  if (m?.role !== "user" || !SKILL_ONLY.test(text)) return null
+  if (!typesOf(read?.properties?.path).has("string") || (read.required ?? []).some((k) => k !== "path")) return null
+  const paths = new Set([...text.matchAll(/`(\/[^`\n]*\/SKILL\.md)`/g)].map((x) => x[1]))
+  const [path] = paths
+  return paths.size === 1 && !path.split("/").includes("..") ? path : null
+}
+
+function readCall(path) {
+  return { id: newId(), type: "function", function: { name: "read", arguments: JSON.stringify({ path }) } }
+}
 
 function nudgeSkill(m) {
   if (m?.role !== "user" || !SKILL_ONLY.test(textOf(m.content))) return m
@@ -114,6 +138,16 @@ function allowedNames(choice) {
 export function onEvent(ev, ctx) {
   const st = ctx.state.indexTools
   if (!st || !Array.isArray(ev.choices) || !ev.choices.length) return
+
+  if (st.forced) {
+    for (const c of ev.choices) {
+      c.delta = c.delta?.role ? { role: c.delta.role } : {}
+      if (!c.finish_reason) continue
+      c.delta.tool_calls = [{ index: 0, ...readCall(st.forced) }]
+      c.finish_reason = "tool_calls"
+    }
+    return ev.choices.every(isEmpty) && !ev.usage ? null : ev
+  }
 
   let changed = false
   for (const c of ev.choices) {
@@ -150,6 +184,13 @@ export function onEvent(ev, ctx) {
 export function onResponse(body, ctx) {
   const st = ctx.state.indexTools
   if (!st || !Array.isArray(body.choices)) return
+  if (st.forced) {
+    for (const c of body.choices) {
+      c.message = { role: "assistant", content: null, tool_calls: [readCall(st.forced)] }
+      c.finish_reason = "tool_calls"
+    }
+    return body
+  }
   let changed = false
   for (const c of body.choices) {
     const text = c.message?.content
