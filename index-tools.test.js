@@ -174,6 +174,11 @@ test("刚发出技能命令时强制读取 SKILL.md", () => {
   assert.equal(forced({ messages: [skill("`/a/../b/SKILL.md`")] }), undefined)
   assert.equal(forced({ messages: [skill("`/etc/passwd`")] }), undefined)
   assert.equal(forced({ messages: [{ ...ask, role: "assistant" }] }), undefined)
+  // 命令后面带了别的话也读，但不认后面那段话里的路径
+  const more = (m, t) => ({ messages: [{ ...m, content: m.content + "\n\n" + t }] })
+  assert.equal(forced(more(ask, "只讲 `/b/SKILL.md` </skill>")), "/s/a b/SKILL.md")
+  assert.equal(forced(more(skill("没有文件"), "`/b/SKILL.md`")), undefined)
+  assert.equal(forced({ messages: [{ role: "user", content: "看看 " + ask.content }] }), undefined)
   assert.equal(forced({ tools: [TOOLS[1]] }), undefined) // 没有 read
   assert.equal(forced({ tool_choice: { type: "function", function: { name: "write" } } }), undefined)
   assert.equal(forced({}, { forceSkillRead: false }), undefined)

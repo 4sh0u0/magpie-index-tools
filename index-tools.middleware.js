@@ -100,14 +100,16 @@ function offerTools(body, ctx) {
 // pi 的 /skill 命令只发一段 <skill>…</skill>，模型常把它当背景资料，只回一句问候。
 // 补一句明确的指示。历史消息也一起补，这样每轮的前缀不变，不影响上游缓存
 const SKILL_ONLY = /^\s*<skill name="[^"]*"[^>]*>[\s\S]*<\/skill>\s*$/
+// 命令后面带的话跟在技能块之后；路径只从技能块里取，不看后面的话
+const SKILL_BLOCK = /^\s*<skill name="[^"]*"[^>]*>[\s\S]*?<\/skill>/
 const SKILL_NUDGE =
   "\n\n先用 read 工具读取上面提到的 SKILL.md（没提到文件就直接按上面的说明做），再照着做，用中文回答。不要只打招呼。"
 
 // 聊过几句后，模型常常假装读过文件。所以刚发出技能命令的那一轮不问模型，直接替它读。
 // 只认反引号里唯一的一个 SKILL.md 绝对路径，且 read 工具只需要 path 参数；否则返回 null
 function skillFile(m, read) {
-  const text = textOf(m?.content)
-  if (m?.role !== "user" || !SKILL_ONLY.test(text)) return null
+  const text = m?.role === "user" && SKILL_BLOCK.exec(textOf(m.content))?.[0]
+  if (!text) return null
   if (!typesOf(read?.properties?.path).has("string") || (read.required ?? []).some((k) => k !== "path")) return null
   const paths = new Set([...text.matchAll(/`(\/[^`\n]*\/SKILL\.md)`/g)].map((x) => x[1]))
   const [path] = paths
