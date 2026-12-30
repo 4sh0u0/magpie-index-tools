@@ -1,6 +1,19 @@
 # magpie-index-tools
 
-让 Bilibili 的 Index 模型在 [magpie](https://usemagpie.ai) 里支持工具调用的网关中间件。实验性质，默认只对 `Index-Nailong-9B` 生效。
+让 Bilibili 的 Index 模型在 [magpie](https://usemagpie.ai) 里支持工具调用的网关中间件。实验性质。
+
+## 支持的模型
+
+| 模型 | 模式 | 实测 |
+| --- | --- | --- |
+| `Index-Nailong-9B` | 工具 + 聊天 | 能读写小文件，上下文 262K，首选 |
+| `Index-Translate-9B` | 工具 + 聊天 | 能读写小文件，上下文 32K |
+| `Index-Translate-35B-A3B` | 仅聊天和翻译 | 用工具时不读文件就编造内容 |
+| `Index-Homura-9B` | 仅聊天和翻译 | 从不调用工具 |
+| `Index-Translate-2B`、`Index-Nailong-2B`、`Index-Homura-2B` | 仅聊天和翻译 | 用工具时会乱调用 |
+| `Index-Echo-S2TT-2B`、`Index-Echo-S2TT-9B` | 不处理 | 普通文字对话也返回 400 |
+
+“仅聊天和翻译”是指中间件会去掉请求里的工具，避免 400，也避免乱执行命令。
 
 ## 解决什么问题
 
@@ -20,10 +33,10 @@ git clone https://github.com/4sh0u0/magpie-index-tools.git
 magpie plugin add ./magpie-index-tools
 ```
 
-中间件只处理 Chat Completions 协议，所以要让这个模型走 Chat：
+中间件只处理 Chat Completions 协议，所以要让这些模型走 Chat：
 
 ```bash
-magpie model api bilibili/Index-Nailong-9B chat
+magpie model api bilibili/Index-Nailong-9B bilibili/Index-Translate-9B bilibili/Index-Translate-35B-A3B bilibili/Index-Homura-9B bilibili/Index-Translate-2B bilibili/Index-Nailong-2B bilibili/Index-Homura-2B chat
 ```
 
 最后启动 omp：
@@ -36,11 +49,10 @@ omp --approval-mode=always-ask --model magpie/bilibili/Index-Nailong-9B
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `models` | `["Index-Nailong-9B"]` | 对哪些模型生效（不含供应商前缀） |
-| `maxOutput` | `32768` | `max_tokens` 的上限 |
+| `models` | 见上表 | 开放工具的模型（不含供应商前缀） |
+| `chatModels` | 见上表 | 去掉工具、只聊天的模型 |
+| `maxOutput` | `32768` | `max_tokens` 的上限，且不超过上下文的八分之一 |
 | `multiCalls` | `false` | 是否允许一次回复包含多个调用，见下方安全提醒 |
-
-`Index-Translate-35B-A3B` 不建议加进来：实测它会编造文件内容，写出的调用也缺标签。
 
 ## 安全提醒
 

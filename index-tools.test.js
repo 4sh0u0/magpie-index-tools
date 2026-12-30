@@ -38,7 +38,8 @@ const args = (c) => JSON.parse(c.function.arguments)
 test("只改选定模型的 tool_choice", () => {
   assert.equal(start().out.tool_choice, "none")
   assert.equal(start({ tool_choice: "auto" }).out.tool_choice, "none")
-  assert.equal(start({}, "Index-Translate-35B-A3B").out, undefined)
+  assert.equal(start({}, "Index-Translate-9B").out.tool_choice, "none")
+  assert.equal(start({}, "Index-Echo-S2TT-9B").out, undefined)
   assert.equal(start({ tools: [] }).out, undefined)
   assert.equal(start({ tool_choice: "none" }).out, undefined)
   assert.equal(start({}, "Index-Nailong-9B", "responses").out, undefined)
@@ -103,7 +104,7 @@ test("非流式回复", () => {
 })
 
 test("没有启用时不碰回复", () => {
-  const { ctx } = start({}, "Index-Translate-9B")
+  const { ctx } = start({}, "Index-Translate-2B")
   assert.equal(onEvent({ choices: [{ delta: { content: "<tool_call>" } }] }, ctx), undefined)
 })
 
@@ -136,4 +137,17 @@ test("单独的技能块补上执行指示，其他消息不动", () => {
   assert.match(got[0].content, /<\/skill>\n\n先用 read/)
   assert.equal(got[1].content.length, 2)
   assert.deepEqual(got.slice(2), messages.slice(2))
+})
+
+test("不适合用工具的模型去掉工具，可用选项改回来", () => {
+  const extra = { tool_choice: "auto", parallel_tool_calls: true }
+  const { ctx, out } = start(extra, "Index-Homura-9B")
+  assert.deepEqual(Object.keys(out).sort(), ["messages", "model"])
+  assert.equal(ctx.state.indexTools, null)
+  assert.equal(start(extra, "Index-Homura-9B", "chat", { models: ["Index-Homura-9B"] }).out.tool_choice, "none")
+})
+
+test("按上下文长度限制回复长度", () => {
+  const max = (m) => start({ max_tokens: 262144 }, m).out.max_tokens
+  assert.deepEqual(["Index-Nailong-9B", "Index-Translate-9B", "Index-Translate-35B-A3B"].map(max), [32768, 4096, 3072])
 })

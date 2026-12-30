@@ -7,7 +7,13 @@
 //
 // 只处理 Chat Completions 协议，其他协议原样放行。
 
-const DEFAULT_MODELS = ["Index-Nailong-9B"]
+// 能用工具的模型：还原调用
+const TOOL_MODELS = ["Index-Nailong-9B", "Index-Translate-9B"]
+// 不适合用工具的模型：去掉工具，只聊天和翻译。
+// 实测 2B 模型连打招呼都会乱执行命令，35B 不读文件就编造内容，Homura-9B 从不调用工具
+const CHAT_MODELS = ["Index-Translate-35B-A3B", "Index-Translate-2B", "Index-Nailong-2B", "Index-Homura-2B", "Index-Homura-9B"]
+// 上下文长度，没列出的按 32768 算
+const CONTEXT = { "index-nailong-9b": 262144, "index-nailong-2b": 262144, "index-translate-35b-a3b": 24576 }
 const DEFAULT_MAX_OUTPUT = 32768
 const TAG = /<\/?(?:tool_call>|function\b|parameter\b)/
 const OPENERS = ["<tool_call>", "<function="]
@@ -15,16 +21,20 @@ const OPENERS = ["<tool_call>", "<function="]
 export function onProvider(body, ctx) {
   // 换供应商重试时会再次调用，先清掉上一次的状态
   ctx.state.indexTools = null
-  if (ctx.protocol !== "chat" || !wanted(ctx)) return
-  const fixed = fitUpstream(body, ctx)
-  return offerTools(body, ctx) || fixed ? body : undefined
+  if (ctx.protocol !== "chat") return
+  const name = modelName(ctx)
+  const useTools = listed(ctx.options?.models, TOOL_MODELS, name)
+  if (!useTools && !listed(ctx.options?.chatModels, CHAT_MODELS, name)) return
+  const fixed = fitUpstream(body, ctx, name)
+  return (useTools ? offerTools(body, ctx) : dropTools(body)) || fixed ? body : undefined
 }
 
 // 上游还有两条限制，不满足同样只回一个笼统的 400：
 // 输入加 max_tokens 不能超过上下文长度；system 消息只能有一条，且在最前面
-function fitUpstream(body, ctx) {
+function fitUpstream(body, ctx, name) {
   let changed = false
-  const limit = Number(ctx.options?.maxOutput) || DEFAULT_MAX_OUTPUT
+  // 回复最多占上下文的八分之一，其余留给输入
+  const limit = Math.min(Number(ctx.options?.maxOutput) || DEFAULT_MAX_OUTPUT, (CONTEXT[name] ?? 32768) / 8)
   for (const k of ["max_tokens", "max_completion_tokens"]) {
     if (body[k] > limit) {
       body[k] = limit
@@ -44,6 +54,17 @@ function fitUpstream(body, ctx) {
 function textOf(content) {
   if (typeof content === "string") return content
   return Array.isArray(content) ? content.map((p) => p?.text ?? "").join("\n") : ""
+}
+
+function dropTools(body) {
+  let changed = false
+  for (const k of ["tools", "tool_choice", "parallel_tool_calls"]) {
+    if (k in body) {
+      delete body[k]
+      changed = true
+    }
+  }
+  return changed
 }
 
 function offerTools(body, ctx) {
@@ -146,11 +167,13 @@ export function onResponse(body, ctx) {
   return changed ? body : undefined
 }
 
-function wanted(ctx) {
-  const list = Array.isArray(ctx.options?.models) ? ctx.options.models : DEFAULT_MODELS
+function modelName(ctx) {
   const model = String(ctx.provider?.model ?? ctx.model ?? "")
-  const name = model.slice(model.lastIndexOf("/") + 1).toLowerCase()
-  return list.some((m) => String(m).toLowerCase() === name)
+  return model.slice(model.lastIndexOf("/") + 1).toLowerCase()
+}
+
+function listed(option, fallback, name) {
+  return (Array.isArray(option) ? option : fallback).some((m) => String(m).toLowerCase() === name)
 }
 
 function firstOpener(s) {
