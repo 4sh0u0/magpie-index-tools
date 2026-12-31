@@ -71,8 +71,7 @@
 ## 安装
 
 ```bash
-git clone https://github.com/4sh0u0/magpie-index-tools.git
-magpie plugin add ./magpie-index-tools
+magpie plugin add github:4sh0u0/magpie-index-tools
 ```
 
 中间件只处理 Chat Completions 协议，所以要让这些模型走 Chat：
@@ -114,3 +113,7 @@ omp 默认不执行模型用文字写出的调用，因为文件或网页里的�
 ```bash
 npm test
 ```
+
+## 许可证
+
+[MIT](LICENSE)
