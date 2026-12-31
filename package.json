@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "让 Bilibili Index 模型在 magpie 里支持工具调用的网关中间件",
+  "license": "MIT",
   "type": "module",
   "files": ["index-tools.middleware.js", "README.md"],
   "keywords": ["magpie", "magpie-middleware"],
